@@ -1,108 +1,47 @@
+import uuid
 import requests
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_http_methods
 import os
 from dotenv import load_dotenv
 import json
-from Flight.views import get_lowest_rates
-from Restaurant.views import fetchHotels
 import asyncio
+import sys
+from Auth.models import AuthToken
+from .models import Chat, Message
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from mcp_travelmate.agents.orchestrator import TravelMateOrchestrator
 
 load_dotenv()
 API_URL = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_API = os.getenv('GROQ_API')
+
+orchestrator = TravelMateOrchestrator()
+
 
 def no_function(**kwargs):
-    print("no_function")
-    answer = "I'm an assistant, how can I help you?"
-    return answer
+    msg = kwargs.get("message", kwargs.get("answer", "I'm an assistant, how can I help you?"))
+    return msg
 
-FUNCTIONS = {
-    "get_hotels":fetchHotels,
-    "get_Flights": get_lowest_rates,
-    "no_function": no_function
-}
 
 async def get_chatbot_response(user_input, session):
-        if not user_input:
-            return {"error": "No user input provided"}    
-    
+    if not user_input:
+        return {"error": "No user input provided"}
 
-        if not user_input:
-            return {"error": "No user input provided"}
+    chat_history = session.get("chat_history", [])
+    system_prompt = {
+        "role": "system",
+        "content": orchestrator.get_system_prompt()
+    }
+    if not chat_history or chat_history[0].get("role") != "system":
+        chat_history.insert(0, system_prompt)
 
-    
-        
-        chat_history = session.get("chat_history", [{"role": "system", "content": """
-     You are an assistant that understands the user's request and ONLY responds with a JSON array of actions to perform.  
-Allowed actions: `get_Flights`, `get_hotels`, `no_function`.  
+    chat_history.append({"role": "user", "content": user_input})
 
-Rules:  
-1. If the user asks for a whole trip than flights and hotels (a trip) → return TWO objects: one `get_Flights` and one `get_hotels`.  
-2. If the user asks for only flights → return ONE `get_Flights` object.  
-3. If the user asks for only hotels → return ONE `get_hotels` object.  
-4. If the user greets (hello, hi, good morning, etc.) → respond politely, explaining who you are and what you can do, AND call `no_function`.  
-5. If the user query does not match any intent → return ONE `no_function` object.  
-
-
-Response format rules:  
-- Always return a JSON array.  
-- Each action object is a dictionary.  
-- For `no_function`, the `input` must be a dictionary, not a dictionary inside an array.  
-- Arguments for each function should be minimal and relevant.  
-- Do not repeat previous responses; each query generates a fresh, new response.  
-- Friendly, formal, and explanatory tone for greetings.  
-- For `get_Flights`, input must contain: departure, arrivals, startDate, endDate, adults, infants, budget.
-- For `get_hotels`, input must contain: arrivals (city code), startDate, endDate, adults, budget.
--  See the example carefully get_hotels arrivals should be same as get_Flights arrival
-
-
-        Example:
-        User: "Plan a trip from Lahore to London from 20 August 2025 to 25 august for 1 person"
-        
-        {
-                "tool": ["get_hotels"],
-                "input": {
-            "departure": ["LHE"],
-            "arrivals": ["DXB","DXB"],
-            "startDate": "2025-08-20",
-            "endDate": "2025-08-21",
-            "adults": "1",
-            "budget": 1000,
-            "infants": "0"
-        }
-            }
-        and 
-        {
-                "tool": ["get_Flights"],
-                "input": {
-            "departure": ["LHE"],
-            "arrivals": ["DXB","LHE"],
-            "startDate": "2025-08-20",
-            "endDate": "2025-08-21",
-            "adults": "1",
-            "budget": 1000,
-            "infants": "0"
-        }
-            }
-        and
-        {
-                "tool": ["no_function"],
-                "input": {
-            message:"hello i am a assistant"
-        }
-            }
-    """
-}])
-
-
-        if not isinstance(chat_history, list):
-            chat_history = [chat_history]
-        chat_history.append({"role": "user", "content": user_input})
-    
-    
-
-        try:
-            response = requests.post(
+    try:
+        response = requests.post(
             API_URL,
             headers={"Authorization": f"Bearer {GROQ_API}", "Content-Type": "application/json"},
             json={
@@ -113,44 +52,104 @@ Response format rules:
             },
         )
 
-            data = response.json()
-            parsed = json.loads(data["choices"][0]["message"]["content"])
+        data = response.json()
+        raw = data["choices"][0]["message"]["content"]
+        parsed = json.loads(raw)
 
-            actions = []
-            input_data = {}
-            for action in parsed:
-                actions.append((action.get("tool", None))[0])
-                input_dict = action.get("input", {})
-                for key,value in input_dict.items():
-                    if key not in input_data:
-                        input_data[key]=value
-            
-            
+        results = []
+        for action in parsed:
+            tool_name = action.get("tool", [None])[0]
+            input_data = action.get("input", {})
 
-            if isinstance(actions, str):
-                actions = [actions]
-            results = []
+            if not tool_name:
+                continue
 
-            for action in actions:
-                if action in FUNCTIONS:
-                    try:
-                        if asyncio.iscoroutinefunction(FUNCTIONS[action]):
-                            result = await FUNCTIONS[action](**input_data)
-                        else:
-                            result = FUNCTIONS[action](**input_data)
+            if tool_name == "no_function":
+                msg = input_data.get("message", input_data.get("answer", "Hello! I am TravelMate AI, your travel assistant. I can help you search flights, hotels, check weather, find locations, and convert currency."))
+                return {"data": {"bot_reply": [{"no_function": msg}]}}
 
-                        if action == 'no_function':
-                            results = result
-                        else:
-                            results.append({action: result})
-                    except Exception as e:
-                        results.append({action: f"Error: {str(e)}"})
+            result = await orchestrator.execute(tool_name, input_data)
+            results.append({tool_name: result})
 
-            session["chat_history"] = chat_history
-            return results
+        session["chat_history"] = chat_history
+        return results
 
-        except Exception as e:
-            nofunc_result = FUNCTIONS["no_function"](answer=str(e))
-            return {"data": {"bot_reply": [{"no_function": nofunc_result}]}}
+    except json.JSONDecodeError:
+        return {"data": {"bot_reply": [{"no_function": "I couldn't process that request. Please try again."}]}}
+    except Exception as e:
+        return {"data": {"bot_reply": [{"no_function": f"Sorry, an error occurred: {str(e)}"}]}}
 
-        
+
+def _resolve_user(request):
+    auth = request.headers.get('Authorization', '')
+    token_str = auth.replace('Bearer ', '') if auth.startswith('Bearer ') else ''
+    if not token_str:
+        return None
+    try:
+        tk = AuthToken.objects.select_related('user').get(token=token_str)
+        return tk.user
+    except AuthToken.DoesNotExist:
+        return None
+
+
+@csrf_exempt
+@require_http_methods(["GET"])
+def chat_history(request):
+    user = _resolve_user(request)
+    if not user:
+        return JsonResponse({'error': 'unauthorized'}, status=401)
+
+    limit = int(request.GET.get('limit', 20))
+    starting_after = request.GET.get('starting_after')
+    ending_before = request.GET.get('ending_before')
+
+    qs = Chat.objects.filter(user=user)
+    if starting_after:
+        qs = qs.filter(created_at__gt=starting_after)
+    if ending_before:
+        qs = qs.filter(created_at__lt=ending_before)
+
+    chats = list(qs.order_by('-created_at')[:limit].values('id', 'title', 'created_at', 'visibility'))
+    return JsonResponse(chats, safe=False)
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def chat_create(request):
+    user = _resolve_user(request)
+    if not user:
+        return JsonResponse({'error': 'unauthorized'}, status=401)
+
+    data = json.loads(request.body)
+    chat_id = data.get('id', str(uuid.uuid4()))
+    title = data.get('title', 'New Chat')
+    visibility = data.get('visibility', 'private')
+
+    chat = Chat.objects.create(id=chat_id, user=user, title=title, visibility=visibility)
+    return JsonResponse({'id': str(chat.id), 'title': chat.title, 'created_at': chat.created_at.isoformat()})
+
+
+@csrf_exempt
+@require_http_methods(["GET", "DELETE"])
+def chat_detail(request, chat_id):
+    user = _resolve_user(request)
+    if not user:
+        return JsonResponse({'error': 'unauthorized'}, status=401)
+
+    try:
+        chat = Chat.objects.get(id=chat_id, user=user)
+    except Chat.DoesNotExist:
+        return JsonResponse({'error': 'not found'}, status=404)
+
+    if request.method == 'DELETE':
+        chat.delete()
+        return JsonResponse({'deleted': True})
+
+    messages = list(chat.messages.all().values('id', 'role', 'content', 'created_at'))
+    return JsonResponse({
+        'id': str(chat.id),
+        'title': chat.title,
+        'created_at': chat.created_at.isoformat(),
+        'visibility': chat.visibility,
+        'messages': messages,
+    })

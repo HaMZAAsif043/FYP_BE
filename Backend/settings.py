@@ -27,10 +27,15 @@ DEBUG = True
 
 ALLOWED_HOSTS = ["*"]
 
+CSRF_TRUSTED_ORIGINS = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+]
 
 # Application definition
 
 INSTALLED_APPS = [
+    "daphne",
     "channels",
     'django.contrib.admin',
     'django.contrib.auth',
@@ -40,7 +45,8 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'ChatBot',
     'Flight',
-    'Restaurant'
+    'Restaurant',
+    'Auth'
 ]
 
 MIDDLEWARE = [

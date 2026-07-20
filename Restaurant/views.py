@@ -41,8 +41,7 @@ async def hotel_data(city_code,checkInDate, checkOutDate, adults, access_token,s
         adults = int(adults)
 
         payload = {
-            # "hotelIds": ",".join(hotel_ids),
-            "hotelIds": "MCLONGHM",
+            "hotelIds": ",".join(hotel_ids[:5]),
             "bestRateOnly":"true" if all_hotels else "false",
             "checkInDate" : f"{checkInDate}",
             "checkOutDate" : f"{checkOutDate}",
