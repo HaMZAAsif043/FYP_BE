@@ -89,21 +89,22 @@ async def fetchHotels(**data):
         startDate = data.get('startDate')
         endDate = data.get('endDate')
         adults = data.get('adults')
+        star = data.get('star', None)
 
         api_key = os.getenv('SERPAPI_KEY')
         if not api_key:
-            return {"success": False, "message": "SERPAPI_KEY not set in .env"}
+            return {"success": False}
 
         if not all([iataCodes, startDate, endDate]):
             return {'error': 'Missing required fields'}
 
         async def run_search():
-            return await fetch_all_city_data(iataCodes, startDate, endDate, adults, api_key)
+            return await fetch_all_city_data(iataCodes, startDate, endDate, adults, api_key, star)
 
         try:
             return await run_search()
-        except Exception as e:
-            return {"success": False, "message": f"hotels search failed: {str(e)}"}
+        except Exception:
+            return {"success": False}
 
-    except Exception as e:
-        return {'error': str(e)}
+    except Exception:
+        return {"success": False}

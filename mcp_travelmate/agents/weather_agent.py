@@ -49,5 +49,5 @@ class WeatherAgent(BaseAgent):
                         "low": f'{wdata["daily"]["temperature_2m_min"][0]}°C',
                     }
                 }
-        except Exception as e:
-            return {"error": f"Weather fetch failed: {str(e)}", "city": city}
+        except Exception:
+            return {"success": False}

@@ -32,5 +32,5 @@ class LocationAgent(BaseAgent):
                         "country": r.get("address", {}).get("country", ""),
                     })
                 return {"locations": locations[:5], "query": query}
-        except Exception as e:
-            return {"error": f"Location search failed: {str(e)}", "locations": []}
+        except Exception:
+            return {"success": False, "locations": []}

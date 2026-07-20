@@ -48,5 +48,5 @@ class CurrencyAgent(BaseAgent):
                         "date": data.get("date", ""),
                     }
                 }
-        except Exception as e:
-            return {"error": f"Currency conversion failed: {str(e)}"}
+        except Exception:
+            return {"success": False}

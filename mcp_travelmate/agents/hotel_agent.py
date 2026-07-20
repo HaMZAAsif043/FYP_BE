@@ -16,10 +16,14 @@ class HotelAgent(BaseAgent):
     )
 
     async def process(self, **kwargs) -> Dict[str, Any]:
+        star = kwargs.pop("star", None)
+        room_type = kwargs.pop("room_type", None)
+        if star:
+            kwargs["star"] = star
         try:
             result = await fetchHotels(**kwargs)
             if isinstance(result, dict):
                 return {"hotels": result}
             return {"hotels": {"data": result if isinstance(result, list) else [result]}}
-        except Exception as e:
-            return {"error": f"Hotel search failed: {str(e)}"}
+        except Exception:
+            return {"success": False}

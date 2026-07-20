@@ -8,7 +8,7 @@ mcp = FastMCP("TravelMate AI", port=8001, host="0.0.0.0")
 orchestrator = TravelMateOrchestrator()
 
 
-@mcp.tool(name="get_Flights", description="Search for flights between cities with dates and budget")
+@mcp.tool(name="get_Flights", description="Search for flights between cities with dates, budget, cabin class, and stops preference")
 async def get_flights(
     departure: list[str],
     arrivals: list[str],
@@ -17,6 +17,9 @@ async def get_flights(
     adults: str = "1",
     infants: str = "0",
     budget: float = 1000,
+    cabin_class: str = "economy",
+    trip_type: str = "round_trip",
+    stops: str = "any",
 ) -> dict:
     result = await orchestrator.execute("get_Flights", {
         "departure": departure,
@@ -26,17 +29,21 @@ async def get_flights(
         "adults": adults,
         "infants": infants,
         "budget": budget,
+        "cabin_class": cabin_class,
+        "trip_type": trip_type,
+        "stops": stops,
     })
     return result
 
 
-@mcp.tool(name="get_hotels", description="Search for hotels in a city with dates and budget")
+@mcp.tool(name="get_hotels", description="Search for hotels in a city with dates, budget, and star rating")
 async def get_hotels(
     arrivals: list[str],
     startDate: str,
     endDate: str,
     adults: str = "1",
     budget: float = 500,
+    star: str = "",
 ) -> dict:
     result = await orchestrator.execute("get_hotels", {
         "arrivals": arrivals,
@@ -44,6 +51,7 @@ async def get_hotels(
         "endDate": endDate,
         "adults": adults,
         "budget": budget,
+        "star": star,
     })
     return result
 

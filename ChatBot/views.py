@@ -9,9 +9,14 @@ from pathlib import Path
 import json
 import re
 import sys
+import time
+import asyncio
+import logging
 from asgiref.sync import sync_to_async
 from Auth.models import AuthToken, AuthUser
 from .models import Chat, Message
+
+logger = logging.getLogger(__name__)
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from mcp_travelmate.agents.orchestrator import TravelMateOrchestrator
@@ -107,7 +112,7 @@ async def get_chatbot_response(user_input, session, user_email='guest', chat_id=
             json={
                 "model": "llama-3.3-70b-versatile",
                 "messages": sanitized,
-                "max_tokens": 800,
+                "max_tokens": 1200,
                 "temperature": 0.01
             },
         )
@@ -133,23 +138,33 @@ async def get_chatbot_response(user_input, session, user_email='guest', chat_id=
                 await save_chat_and_messages(user_email, chat_id, user_input, bot_response)
             return bot_response
 
-        results = []
-        for action in parsed:
+        non_tool_actions = [a for a in parsed if normalize_tool_name(a) == "no_function"]
+        tool_actions = [a for a in parsed if normalize_tool_name(a) and normalize_tool_name(a) != "no_function"]
+
+        if non_tool_actions:
+            msg = non_tool_actions[0].get("input", {}).get("message", "Hello! I am TravelMate AI, your travel assistant.")
+            bot_response = {"data": {"bot_reply": [{"no_function": msg}]}}
+            if chat_id:
+                await save_chat_and_messages(user_email, chat_id, user_input, bot_response)
+            return bot_response
+
+        tool_actions = orchestrator.inject_default_dates(tool_actions)
+
+        async def _safe_execute(action):
             tool_name = normalize_tool_name(action)
             input_data = action.get("input", {})
+            try:
+                result = await orchestrator.execute(tool_name, input_data)
+                return {tool_name: result}
+            except Exception as e:
+                logger.warning(f"Agent '{tool_name}' failed gracefully: {e}")
+                return {tool_name: {"success": False}}
 
-            if not tool_name:
-                continue
-
-            if tool_name == "no_function":
-                msg = input_data.get("message", input_data.get("answer", "Hello! I am TravelMate AI, your travel assistant. I can help you search flights, hotels, check weather, find locations, and convert currency."))
-                bot_response = {"data": {"bot_reply": [{"no_function": msg}]}}
-                if chat_id:
-                    await save_chat_and_messages(user_email, chat_id, user_input, bot_response)
-                return bot_response
-
-            result = await orchestrator.execute(tool_name, input_data)
-            results.append({tool_name: result})
+        start_time = time.time()
+        tasks = [_safe_execute(action) for action in tool_actions]
+        results = await asyncio.gather(*tasks)
+        elapsed = time.time() - start_time
+        logger.info(f"MCP dispatch took {elapsed:.2f}s for {len(tasks)} agents: {[normalize_tool_name(a) for a in tool_actions]}")
 
         session["chat_history"] = chat_history
         if chat_id:

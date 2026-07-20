@@ -10,8 +10,9 @@ class FlightAgent(BaseAgent):
     description = "Search for flight availability and prices"
     system_prompt_extra = (
         "For flight searches, extract: departure airport code, arrival airport code, "
-        "start date, end date, number of adults, and budget. "
-        "Use the get_Flights tool with departure, arrivals, startDate, endDate, adults, infants, budget. "
+        "start date, end date, number of adults, cabin class, trip type, and stops preference. "
+        "Use the get_Flights tool with departure, arrivals, startDate, endDate, adults, infants, budget, "
+        "cabin_class, trip_type, stops. "
         "Airport codes are IATA 3-letter codes like LHE, KHI, DXB, ISB, LHR, JFK."
     )
 
@@ -21,5 +22,5 @@ class FlightAgent(BaseAgent):
             if isinstance(result, dict):
                 return {"flights": result}
             return {"flights": {"data": result if isinstance(result, list) else [result]}}
-        except Exception as e:
-            return {"error": f"Flight search failed: {str(e)}"}
+        except Exception:
+            return {"success": False}
