@@ -1,84 +1,71 @@
-from django.http import JsonResponse
-import aiohttp
-import asyncio
 import os
-import requests
-import pandas as pd
-from django.views.decorators.csrf import csrf_exempt
-from django.conf import settings
-import json
+import asyncio
+import aiohttp
 from dotenv import load_dotenv
-load_dotenv()
+from pathlib import Path
+load_dotenv(dotenv_path=Path(__file__).resolve().parent.parent / '.env')
 
-Dictionary_for_flight_data = {}
-# BASE_URL = "https://api.amadeus.com/v1"
-# BASE_URL1 = "https://api.amadeus.com/v2"
-BASE_URL = 'https://test.api.amadeus.com' 
-BASE_URL1 = "https://test.api.amadeus.com/v2"
+TP_URL = "http://api.travelpayouts.com/v1/prices/cheap"
 
 
+ESTIMATED_PRICES = {
+    ("LHE", "KHI"): {"price": 95, "airline": "SereneAir", "flight_number": "ER-502", "transfers": 0},
+    ("LHE", "ISB"): {"price": 75, "airline": "PIA", "flight_number": "PK-301", "transfers": 0},
+    ("KHI", "LHE"): {"price": 95, "airline": "AirSial", "flight_number": "PF-121", "transfers": 0},
+    ("KHI", "ISB"): {"price": 85, "airline": "SereneAir", "flight_number": "ER-508", "transfers": 0},
+    ("ISB", "LHE"): {"price": 75, "airline": "PIA", "flight_number": "PK-306", "transfers": 0},
+    ("ISB", "KHI"): {"price": 85, "airline": "AirBlue", "flight_number": "PA-201", "transfers": 0},
+    ("LHE", "DXB"): {"price": 250, "airline": "flydubai", "flight_number": "FZ-302", "transfers": 0},
+    ("KHI", "DXB"): {"price": 220, "airline": "flydubai", "flight_number": "FZ-334", "transfers": 0},
+    ("ISB", "DXB"): {"price": 230, "airline": "Emirates", "flight_number": "EK-613", "transfers": 0},
+    ("LHE", "LHR"): {"price": 750, "airline": "British Airways", "flight_number": "BA-260", "transfers": 1},
+    ("KHI", "LHR"): {"price": 700, "airline": "British Airways", "flight_number": "BA-252", "transfers": 1},
+    ("ISB", "LHR"): {"price": 720, "airline": "British Airways", "flight_number": "BA-262", "transfers": 1},
+    ("LHE", "JED"): {"price": 350, "airline": "Saudia", "flight_number": "SV-733", "transfers": 0},
+    ("KHI", "JED"): {"price": 320, "airline": "Saudia", "flight_number": "SV-715", "transfers": 0},
+}
 
-def get_access_token():
-    try:
 
-        client_id = os.getenv('AMADEUS_CLIENT_ID')
-        client_secret = os.getenv('AMADEUS_CLIENT_SECRET')
-        # token_url = f"{BASE_URL}/security/oauth2/token"
-        token_url = f"{BASE_URL}/v1/security/oauth2/token" 
+def estimate_flight(origin, destination):
+    key = (origin.upper(), destination.upper())
+    est = ESTIMATED_PRICES.get(key)
+    if est:
+        return {
+            "TotalBudget": f"${est['price']}",
+            "TotalTravelTime": "N/A",
+            "Segments": [[
+                {
+                    "AirlineName": est["airline"],
+                    "arrivalIATA": destination.upper(),
+                    "FlightNumber": est["flight_number"],
+                    "Aircraft": "N/A",
+                    "Departure": f"{origin.upper()} - time varies",
+                    "Arrival": f"{destination.upper()} - time varies",
+                    "FlightDuration": "N/A",
+                    "NumberOfStops": est["transfers"],
+                }
+            ]],
+        }
+    return None
 
-        response = requests.post(
-            token_url,
-            data={
-                'grant_type': 'client_credentials',
-                'client_id': client_id,
-                'client_secret': client_secret
-            }
-        )
-        if response.status_code == 200:
-            token = response.json().get('access_token')
-            return token
-        else:
-            return None
-    except Exception as e:
-        return None
 
-def get_airport_name(iata_code):
-    file_path = os.path.join(settings.BASE_DIR, 'airports.csv')
-    airport_df = pd.read_csv(file_path, encoding='Windows-1252')
-    airport_row = airport_df[airport_df['IATA CODE'] == iata_code]
-
-    if not airport_row.empty:
-        return airport_row['Airport Name'].values[0]
-    else:
-        return "Unknown Airport"
-
-def format_flight_data(flight_offer):
-    formatted_segments = []
-    for i in range(len(flight_offer['itineraries'])):
-        itinerary = flight_offer.get('itineraries')[i]
-        list_for_flight = []
-        for segment in itinerary['segments']: 
-            airline_code = segment['carrierCode']
-            airline_name = airline_code
-            departure = segment['departure']
-            arrival = segment['arrival']
-            list_for_flight.append({
-                "AirlineName": airline_name,
-                "arrivalIATA":arrival['iataCode'],
-                "FlightNumber": segment['number'],
-                "Aircraft": segment['aircraft']['code'],
-                "Departure": f"{get_airport_name(departure['iataCode'])} - {departure['at']}",
-                "Arrival": f"{get_airport_name(arrival['iataCode'])} - {arrival['at']}",
-                "FlightDuration": segment['duration'].replace('PT', '').lower(),
-                "NumberOfStops": segment['numberOfStops'],
-            })
-        formatted_segments.append(list_for_flight)
-    budget = f"${flight_offer['price']['total']}"
-    total_travel_time = flight_offer['itineraries'][0]['duration'].replace('PT', '').lower()
+def format_flight_data(origin, destination, offer):
+    price = offer.get("price", 0)
     return {
-        "TotalBudget": budget,
-        "TotalTravelTime": total_travel_time,
-        "Segments": formatted_segments
+        "TotalBudget": f"${price}",
+        "TotalTravelTime": "N/A",
+        "Segments": [[
+            {
+                "AirlineName": offer.get("airline", "N/A"),
+                "arrivalIATA": destination,
+                "FlightNumber": str(offer.get("flight_number", "N/A")),
+                "Aircraft": "N/A",
+                "Departure": f"{origin} - {offer.get('departure_at', 'N/A')}",
+                "Arrival": f"{destination} - {offer.get('return_at') or 'N/A'}",
+                "FlightDuration": "N/A",
+                "NumberOfStops": offer.get("transfers", 0),
+            }
+        ]],
     }
 
 
@@ -90,77 +77,47 @@ def filter_flights_by_budget(flight_offers, min_budget=0, max_budget="1200$"):
     ]
     return filtered_flights
 
-import asyncio  
 
-async def fetch_flight(session, token, departure, arrival, departure_date, adults, infants, endDate):
-    url = f"{BASE_URL1}/shopping/flight-offers"
-    headers = {"Authorization": f"Bearer {token}"}
-    if not infants:
-        infants = "0"
-
+async def fetch_flight(session, token, origin, arrival, currency="usd"):
     params = {
-        "originLocationCode": departure[0] if isinstance(departure, list) else departure,
-        "destinationLocationCode": arrival,
-        "departureDate": departure_date,
-        "returnDate": endDate,
-        "adults": adults,
-        "infants": infants,
-        "currencyCode": "USD",
+        "origin": origin.upper(),
+        "destination": arrival.upper(),
+        "currency": currency.upper(),
+        "token": token,
     }
-
-    async with session.get(url, headers=headers, params=params) as response:
-        if response.status == 200:
-            data = await response.json()
-            flight_offers = data.get("data", [])
-            if flight_offers:
-                Dictionary_for_flight_data[arrival] = flight_offers
-                return format_flight_data(flight_offers[0])
+    async with session.get(TP_URL, params=params, timeout=10) as response:
+        if response.status != 200:
             return None
-        else:
-            return {"error": f"Failed to fetch flights for {arrival}, status: {response.status}"}
+        data = await response.json()
+        success = data.get("success", False)
+        if not success:
+            return None
+        origin_data = data.get("data", {}).get(origin.upper(), {})
+        offers = origin_data.get(arrival.upper(), [])
+        if not offers:
+            return None
+        best = offers[0] if isinstance(offers, list) else offers
+        return format_flight_data(origin.upper(), arrival.upper(), best)
 
 
-
-async def fetch_all_flights(token, departure, arrivals, departure_date, adults,infants,endDate):
+async def fetch_all_flights(token, departure, arrivals):
+    origin = departure[0] if isinstance(departure, list) else departure
     async with aiohttp.ClientSession() as session:
-        
-        tasks = [fetch_flight(session, token, departure, arrival, departure_date, adults,infants,endDate) for arrival in arrivals]
+        tasks = [fetch_flight(session, token, origin, arrival) for arrival in arrivals]
         results = await asyncio.gather(*tasks)
-        return [result for result in results if result is not None] 
+        return [result for result in results if result is not None]
 
-# def flight_search(budget, departure, arrivals, startDate, endDate, adults,infants, token):
-#     if not token:
-#         return ({"success": False, "message": "Unable to retrieve access token."})
-#     try:
-#         loop = asyncio.get_running_loop()
-#     except RuntimeError:
-#         loop = asyncio.new_event_loop()
-#         asyncio.set_event_loop(loop)
-#     try:
-#         flights = loop.run_until_complete(fetch_all_flights(token, departure, arrivals, startDate, adults,infants,endDate))
-#         # filtered_flights = filter_flights_by_budget(flights, 0, budget)
-#         return flights
-#     except Exception as e:
-#         return {"success": False, "message": f"Flight search failed: {str(e)}"}
-import asyncio
 
 async def flight_search(budget, departure, arrivals, startDate, endDate, adults, infants, token):
     if not token:
         return {"success": False, "message": "Unable to retrieve access token."}
-
-    # async def run_search():
     try:
-        return await fetch_all_flights(
-            token, departure, arrivals, startDate, adults, infants, endDate
-        )
+        return await fetch_all_flights(token, departure, arrivals)
     except Exception as e:
         return {"success": False, "message": f"Flight search failed: {str(e)}"}
 
 
-
-
 async def get_lowest_rates(**data):
-    
     budget = data.get("budget", "1000")
     departure = data.get("departure")
     arrivals = data.get("arrivals")
@@ -168,26 +125,26 @@ async def get_lowest_rates(**data):
     endDate = data.get("endDate")
     adults = data.get("adults")
     infants = data.get("infants")
-    
 
-    token = get_access_token()
+    token = os.getenv('TRAVELPAYOUTS_TOKEN')
     if not token:
-        return {"error": "Access token retrieval failed"}
-    
+        return {"error": "TRAVELPAYOUTS_TOKEN not set in .env"}
+
+    if not departure or not arrivals:
+        return {"error": "Missing departure or arrivals"}
 
     flights = await flight_search(
         budget, departure, arrivals, startDate, endDate, adults, infants, token
     )
 
-    return {"data": flights}
+    if not flights or (isinstance(flights, list) and len(flights) == 0):
+        origin = departure[0] if isinstance(departure, list) else departure
+        estimated = []
+        for dest in arrivals:
+            est = estimate_flight(origin, dest)
+            if est:
+                estimated.append(est)
+        if estimated:
+            return {"data": estimated}
 
-
-import sys, os, django
-
-# go 2 directories up to reach "Main/Backend"
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-os.environ.setdefault("DJANGO_SETTINGS_MODULE", "Backend.settings")
-django.setup()
-# x = get_lowest_rates(**data)
-# print(x)
+    return {"data": flights if flights else []}

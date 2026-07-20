@@ -5,16 +5,18 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 import os
 from dotenv import load_dotenv
+from pathlib import Path
 import json
-import asyncio
+import re
 import sys
-from Auth.models import AuthToken
+from asgiref.sync import sync_to_async
+from Auth.models import AuthToken, AuthUser
 from .models import Chat, Message
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from mcp_travelmate.agents.orchestrator import TravelMateOrchestrator
 
-load_dotenv()
+load_dotenv(dotenv_path=Path(__file__).resolve().parent.parent / '.env')
 API_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_API = os.getenv('GROQ_API')
 
@@ -26,7 +28,64 @@ def no_function(**kwargs):
     return msg
 
 
-async def get_chatbot_response(user_input, session):
+def parse_llm_json(raw: str):
+    raw = raw.strip()
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        pass
+    code_block = re.search(r'```(?:json)?\s*([\s\S]*?)```', raw)
+    if code_block:
+        try:
+            return json.loads(code_block.group(1).strip())
+        except json.JSONDecodeError:
+            pass
+    arr_match = re.search(r'(\[[\s\S]*\])', raw)
+    if arr_match:
+        try:
+            return json.loads(arr_match.group(1))
+        except json.JSONDecodeError:
+            pass
+    obj_match = re.search(r'(\{[\s\S]*\})', raw)
+    if obj_match:
+        try:
+            return json.loads(obj_match.group(1))
+        except json.JSONDecodeError:
+            pass
+    raise json.JSONDecodeError("Could not extract JSON from LLM response", raw, 0)
+
+
+def normalize_tool_name(action):
+    raw = action.get("tool", [None])
+    if isinstance(raw, list):
+        return raw[0] if raw else None
+    return raw
+
+
+@sync_to_async
+def save_chat_and_messages(user_email, chat_id, user_input, assistant_response):
+    if user_email == 'guest':
+        return
+    try:
+        user = AuthUser.objects.get(email=user_email)
+    except AuthUser.DoesNotExist:
+        return
+    chat, created = Chat.objects.get_or_create(
+        id=chat_id,
+        defaults={'user': user, 'title': user_input[:100]}
+    )
+    Message.objects.create(chat=chat, role='user', content={'text': user_input})
+    Message.objects.create(chat=chat, role='assistant', content=assistant_response)
+
+
+def _sanitize_messages(messages):
+    for m in messages:
+        if m.get("role") == "assistant" and not isinstance(m.get("content"), (str, list)):
+            m["content"] = json.dumps(m["content"]) if m.get("content") is not None else ""
+    return messages
+
+
+async def get_chatbot_response(user_input, session, user_email='guest', chat_id=None):
     if not user_input:
         return {"error": "No user input provided"}
 
@@ -41,24 +100,42 @@ async def get_chatbot_response(user_input, session):
     chat_history.append({"role": "user", "content": user_input})
 
     try:
+        sanitized = _sanitize_messages(chat_history)
         response = requests.post(
             API_URL,
             headers={"Authorization": f"Bearer {GROQ_API}", "Content-Type": "application/json"},
             json={
                 "model": "llama-3.3-70b-versatile",
-                "messages": chat_history,
-                "max_tokens": 400,
-                "temperature": 0.2
+                "messages": sanitized,
+                "max_tokens": 800,
+                "temperature": 0.01
             },
         )
 
         data = response.json()
+        if "choices" not in data or not data["choices"]:
+            error_detail = data.get("error", {}).get("message", str(data))
+            print(f"GROQ API error: {error_detail}")
+            bot_response = {"data": {"bot_reply": [{"no_function": f"Groq API error: {error_detail}"}]}}
+            chat_history.append({"role": "assistant", "content": f"Groq API error: {error_detail}"})
+            if chat_id:
+                await save_chat_and_messages(user_email, chat_id, user_input, bot_response)
+            return bot_response
+
         raw = data["choices"][0]["message"]["content"]
-        parsed = json.loads(raw)
+        chat_history.append({"role": "assistant", "content": raw})
+
+        try:
+            parsed = parse_llm_json(raw)
+        except json.JSONDecodeError:
+            bot_response = {"data": {"bot_reply": [{"no_function": raw}]}}
+            if chat_id:
+                await save_chat_and_messages(user_email, chat_id, user_input, bot_response)
+            return bot_response
 
         results = []
         for action in parsed:
-            tool_name = action.get("tool", [None])[0]
+            tool_name = normalize_tool_name(action)
             input_data = action.get("input", {})
 
             if not tool_name:
@@ -66,18 +143,25 @@ async def get_chatbot_response(user_input, session):
 
             if tool_name == "no_function":
                 msg = input_data.get("message", input_data.get("answer", "Hello! I am TravelMate AI, your travel assistant. I can help you search flights, hotels, check weather, find locations, and convert currency."))
-                return {"data": {"bot_reply": [{"no_function": msg}]}}
+                bot_response = {"data": {"bot_reply": [{"no_function": msg}]}}
+                if chat_id:
+                    await save_chat_and_messages(user_email, chat_id, user_input, bot_response)
+                return bot_response
 
             result = await orchestrator.execute(tool_name, input_data)
             results.append({tool_name: result})
 
         session["chat_history"] = chat_history
+        if chat_id:
+            await save_chat_and_messages(user_email, chat_id, user_input, results)
         return results
 
-    except json.JSONDecodeError:
-        return {"data": {"bot_reply": [{"no_function": "I couldn't process that request. Please try again."}]}}
     except Exception as e:
-        return {"data": {"bot_reply": [{"no_function": f"Sorry, an error occurred: {str(e)}"}]}}
+        bot_response = {"data": {"bot_reply": [{"no_function": f"Sorry, an error occurred: {str(e)}"}]}}
+        chat_history.append({"role": "assistant", "content": f"Sorry, an error occurred: {str(e)}"})
+        if chat_id:
+            await save_chat_and_messages(user_email, chat_id, user_input, bot_response)
+        return bot_response
 
 
 def _resolve_user(request):

@@ -9,6 +9,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
     async def connect(self):
         query = parse_qs(self.scope.get('query_string', b'').decode())
         token = query.get('token', [None])[0]
+        self.chat_id = query.get('chat_id', [None])[0]
         if token:
             try:
                 tk = await AuthToken.objects.select_related('user').aget(token=token)
@@ -32,9 +33,11 @@ class ChatConsumer(AsyncWebsocketConsumer):
 
     async def receive(self, text_data):
         try:
-            self.chat_histories['chat_history'].append({"role": "user", "content": text_data})
-            response_data = await get_chatbot_response(text_data, self.chat_histories)
-            self.chat_histories['chat_history'].append({"role": "assistant", "content": response_data})
+            response_data = await get_chatbot_response(
+                text_data, self.chat_histories,
+                user_email=self.user_email,
+                chat_id=self.chat_id
+            )
             await self.send(text_data=json.dumps(response_data))
         except Exception as e:
             error_message = f"Error processing message: {str(e)}"

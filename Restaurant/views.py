@@ -1,141 +1,109 @@
+import os
+import re
 import asyncio
 import aiohttp
-import os
-import requests
-from .helpers import format_hotel_data
+import pandas as pd
+from django.conf import settings
 from dotenv import load_dotenv
-load_dotenv()
+from pathlib import Path
+load_dotenv(dotenv_path=Path(__file__).resolve().parent.parent / '.env')
 
-BASE_URL = 'https://test.api.amadeus.com' 
-BASE_URL1 = "https://test.api.amadeus.com/v2"
+SERPAPI_URL = "https://serpapi.com/search"
 
 
-async def hotel_data(city_code,checkInDate, checkOutDate, adults, access_token,star,all_hotels):
-    
-    if star:
-        url = f"{BASE_URL}/v1/reference-data/locations/hotels/by-city?cityCode={city_code}&ratings={star}&hotelSource=ALL"
-    else:
-        url = f"{BASE_URL}/v1/reference-data/locations/hotels/by-city?cityCode={city_code}&hotelSource=ALL"
+def get_city_query(iata_code):
+    try:
+        file_path = os.path.join(settings.BASE_DIR, 'airports.csv')
+        airport_df = pd.read_csv(file_path, encoding='Windows-1252')
+        row = airport_df[airport_df['IATA CODE'] == iata_code]
+        if not row.empty:
+            return row['Airport Name'].values[0]
+    except Exception:
+        pass
+    return iata_code
 
-       
+
+def format_hotel_data(properties, city_code, checkOutDate):
+    details = []
+    for p in properties:
+        rate = (p.get("rate_per_night") or {}).get("extracted_lowest") or (p.get("rate_per_night") or {}).get("lowest")
+        if rate and isinstance(rate, str):
+            match = re.search(r'[\d.]+', rate)
+            rate = match.group() if match else None
+        details.append({
+            "HotelName": p.get("name", "N/A"),
+            "City": city_code,
+            "Price": f"${rate}" if rate else "N/A",
+            "Rating": p.get("overall_rating", "N/A"),
+            "Stars": p.get("hotel_class", "N/A"),
+            "Amenities": p.get("amenities", []),
+            "CheckOut": checkOutDate,
+            "Link": p.get("link", "N/A"),
+            "Thumbnail": (p.get("images") or [{}])[0].get("thumbnail", "N/A"),
+        })
+    return details
+
+
+async def hotel_data(city_code, checkInDate, checkOutDate, adults, api_key, star=None, all_hotels=None):
+    query = get_city_query(city_code)
+    params = {
+        "engine": "google_hotels",
+        "q": query,
+        "check_in_date": checkInDate,
+        "check_out_date": checkOutDate,
+        "adults": str(adults) if adults else "1",
+        "currency": "USD",
+        "gl": "pk",
+        "hl": "en",
+        "api_key": api_key,
+    }
+
     async with aiohttp.ClientSession() as session:
-        if not access_token:
-            return
-        headers = {'Authorization': f'Bearer {access_token}'}
-        async with session.get(url, headers=headers) as response:
-            if response.status == 200:
-                hotel_data = await response.json()
-               
-            else:
+        async with session.get(SERPAPI_URL, params=params, timeout=15) as response:
+            if response.status != 200:
                 return f"Error fetching hotel data: {response.status}"
-        if not hotel_data:
-            return
-        hotel_ids = [hotel['hotelId'] for hotel in hotel_data['data']]
-        hotel_ids = hotel_ids[:20] if len(hotel_ids) > 20 else hotel_ids
-        
-        base_url = f"{BASE_URL}/v3/shopping/hotel-offers"
-        # base_url = "https://api.amadeus.com/v3/shopping/hotel-offers"
-        from datetime import datetime
-        checkInDate = datetime.strptime(checkInDate, "%Y-%m-%d").strftime("%Y-%m-%d")
-        checkOutDate = datetime.strptime(checkOutDate, "%Y-%m-%d").strftime("%Y-%m-%d")
-        adults = int(adults)
+            data = await response.json()
 
-        payload = {
-            "hotelIds": ",".join(hotel_ids[:5]),
-            "bestRateOnly":"true" if all_hotels else "false",
-            "checkInDate" : f"{checkInDate}",
-            "checkOutDate" : f"{checkOutDate}",
-            "adults": str(adults),
-            "currency" : "USD"
-            }
+    properties = data.get("properties", [])
+    if star:
+        properties = [p for p in properties if str(p.get("hotel_class", "")) == str(star)]
 
-        async with session.get(base_url, headers=headers,params = payload) as response:
-            
-            if response.status == 200:
-                hotel_offers_data = await response.json()
-            else:
-                return (f"Error fetching hotel offers: {response.status}")
-        if hotel_offers_data and isinstance(hotel_offers_data, dict):
+    if not properties:
+        return {"Result": "Not Found"}
 
-            extracted_data = format_hotel_data(hotel_offers_data,city_code,checkOutDate)
-            
-            return {'details':extracted_data}
-        else:
-            return {"Result":"Not Found"}
+    extracted_data = format_hotel_data(properties, city_code, checkOutDate)
+    return {'details': extracted_data}
 
 
-async def fetch_all_city_data(city_codes, check_in_date, check_out_date, adults,access_token,star = None,all_hotels = 'true'):
-    
+async def fetch_all_city_data(city_codes, check_in_date, check_out_date, adults, api_key, star=None, all_hotels='true'):
     tasks = [
-        hotel_data(city_code, check_in_date, check_out_date, adults,access_token,star,all_hotels)
+        hotel_data(city_code, check_in_date, check_out_date, adults, api_key, star, all_hotels)
         for city_code in city_codes
     ]
-    return await asyncio.gather(*tasks)  
-
-def get_access_token():
-    try:
-
-        client_id = os.getenv('AMADEUS_CLIENT_ID')
-        client_secret = os.getenv('AMADEUS_CLIENT_SECRET')
-        # token_url = f"{BASE_URL}/security/oauth2/token"
-        token_url = f"{BASE_URL}/v1/security/oauth2/token" 
-
-        response = requests.post(
-            token_url,
-            data={
-                'grant_type': 'client_credentials',
-                'client_id': client_id,
-                'client_secret': client_secret
-            }
-        )
-        if response.status_code == 200:
-            token = response.json().get('access_token')
-            return token
-        else:
-            return None
-    except Exception as e:
-        return None
-
+    return await asyncio.gather(*tasks)
 
 
 async def fetchHotels(**data):
-        print("restaurant running")
-        print(data)
+    try:
+        iataCodes = data.get('iataCodes') or data.get('arrivals', ["LHR", "LGW", "STN", "LTN"])
+        startDate = data.get('startDate')
+        endDate = data.get('endDate')
+        adults = data.get('adults')
+
+        api_key = os.getenv('SERPAPI_KEY')
+        if not api_key:
+            return {"success": False, "message": "SERPAPI_KEY not set in .env"}
+
+        if not all([iataCodes, startDate, endDate]):
+            return {'error': 'Missing required fields'}
+
+        async def run_search():
+            return await fetch_all_city_data(iataCodes, startDate, endDate, adults, api_key)
+
         try:
-            iataCodes = data.get('iataCodes') or data.get('arrivals',["LHR", "LGW", "STN", "LTN"])
-            startDate = data.get('startDate')
-            endDate = data.get('endDate')
-            adults = data.get('adults')
-            
-            token = get_access_token()
-            # if not token:
-            #         return ({"error": "Access token retrieval failed"})
-            # if not all([iataCodes, startDate, endDate, adults, token]):
-            #     return ({'error': 'Missing required fields'})
-
-            # loop = asyncio.new_event_loop()
-            # asyncio.set_event_loop(loop)
-            # hotels = loop.run_until_complete(fetch_all_city_data(iataCodes, startDate, endDate, adults, token))
-            # loop.close()
-            import asyncio
-
-            if not token:
-                return {"success": False, "message": "Unable to retrieve access token."}
-
-            async def run_search():
-                return await fetch_all_city_data(iataCodes, startDate, endDate, adults, token)
-
-            try:
-                # Always create a new event loop and run it
-                # loop = asyncio.new_event_loop()
-                # asyncio.set_event_loop(loop)
-                # hotels = loop.run_until_complete(run_search())
-                return await run_search()
-            except Exception as e:
-                return {"success": False, "message": f"hotels search failed: {str(e)}"}
-
-            return ({'hotels': hotels})
-
+            return await run_search()
         except Exception as e:
-            return ({'error': str(e)})
+            return {"success": False, "message": f"hotels search failed: {str(e)}"}
 
+    except Exception as e:
+        return {'error': str(e)}
